@@ -1,0 +1,56 @@
+# Local editor and OS state
+.vs/
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.suo
+*.user
+*.swp
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Environment overrides and signing material
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+key.properties
+keystore.properties
+signing.properties
+
+# Local OmniBridge state and temporary QR captures
+*.dpapi
+pairing-v1.tmp
+pairing.lock
+status-link.xml
+omniqr*.png
+omnibridge-qr*.png
+pairing-qr*.png
+
+# Diagnostics, caches and temporary files
+*.log
+*.tmp
+*.dmp
+*.hprof
+*.stackdump
+.cache/
+coverage/
+/tmp/
+/artifacts/
+
+# Exported app binaries and installers
+*.exe
+*.msi
+*.msix
+*.pdb
+*.apk
+*.aab
+*.apks

@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bridge;
 mod device;
+mod transport;
+mod vault;
 
 use device::DeviceStatus;
 use tauri::{Emitter, Manager, WebviewWindow};
@@ -33,7 +36,23 @@ fn save_display_name(window: WebviewWindow, name: String) -> CommandResult {
 
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![refresh_status, save_display_name])
+        .setup(|app| {
+            app.manage(bridge::Bridge::load(
+                app.path().app_local_data_dir()?,
+                app.path().app_config_dir()?,
+            ));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            refresh_status,
+            save_display_name,
+            bridge::local_addresses,
+            bridge::start_pairing,
+            bridge::connection,
+            bridge::approve_phone,
+            bridge::cancel_pairing,
+            bridge::revoke_phone
+        ])
         .run(tauri::generate_context!())
         .expect("could not run OmniBridge");
 }

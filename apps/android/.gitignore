@@ -1,0 +1,12 @@
+# Android Studio and Gradle. Keep gradle/wrapper and gradle.properties.
+.gradle/
+.kotlin/
+local.properties
+build/
+.externalNativeBuild/
+.cxx/
+.navigation/
+captures/
+*.iml
+*.apk.idsig
+output-metadata.json

@@ -107,6 +107,9 @@ small { display: block; color: var(--muted); font-size: 14px; line-height: 1.45;
 footer { margin: 20px 0; min-height: 22px; justify-content: center; gap: 7px; color: var(--muted); font-size: 13px; }
 dialog { width: min(430px, 92%); border: 1px solid var(--stroke); background: var(--surface); color: var(--text); padding: 28px; border-radius: 20px; box-shadow: 0 30px 90px #12163445; }
 dialog::backdrop { background: #11132966; backdrop-filter: blur(3px); }
+.pair { overflow-wrap: anywhere; }
+.qr { display: block; margin: 16px auto; width: min(100%, 356px); background: white; }
+.compare { display: block; text-align: center; font: 700 38px/2.2 monospace; letter-spacing: 6px; color: var(--accent); }
 .dialog-title { margin: -5px -6px 14px 0; }
 .dialog-title h2 { font-size: 23px; }
 dialog p, ol { color: var(--muted); line-height: 1.6; }

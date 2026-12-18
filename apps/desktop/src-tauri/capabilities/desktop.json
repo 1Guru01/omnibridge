@@ -1,11 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
-  "description": "The main window can request PC status, save a local name and listen for updates.",
+  "description": "The main window controls one local status pairing and the PC display name.",
   "windows": ["main"],
   "permissions": [
     "allow-refresh-status",
     "allow-save-display-name",
+    "allow-local-addresses",
+    "allow-start-pairing",
+    "allow-connection",
+    "allow-approve-phone",
+    "allow-cancel-pairing",
+    "allow-revoke-phone",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

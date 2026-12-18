@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Icon } from "./icons";
+import { Pairing, reading, useConnection } from "./Pairing";
 import "./styles.css";
 
 type DeviceStatus = {
@@ -16,7 +17,7 @@ type Panel = "name" | "pairing" | "privacy" | "settings";
 const notices = { refreshed: "Status refreshed", saved: "PC name saved" };
 const titles: Record<Panel, string> = {
   name: "Name this PC",
-  pairing: "Pairing your phone",
+  pairing: "Android connection",
   privacy: "Local only",
   settings: "Settings",
 };
@@ -26,6 +27,8 @@ function App() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(true);
   const [panel, setPanel] = useState<Panel | null>(null);
+  const link = useConnection(panel === "pairing");
+  const phone = link?.phone;
   const [draft, setDraft] = useState("");
   const [saveError, setSaveError] = useState("");
   const [notice, setNotice] = useState<keyof typeof notices | null>(null);
@@ -145,10 +148,10 @@ function App() {
         <section className="hero">
           <img className="scene" src="/devices.svg" alt=""/>
           <div className="copy">
-            <h2>{named ? "Your PC is set up" : "Set up this PC"}</h2>
-            <p>{named ? "Your display name is saved on this PC. See how secure Android pairing will work." : "Choose a name you’ll recognize when you pair your Android phone."}</p>
-            <button className="primary" disabled={!named && (!isTauri() || busy)} onClick={() => open(named ? "pairing" : "name")}>
-              {named ? "Pairing guide" : "Name this PC"} <Icon name="arrow" size={18}/>
+            <h2>{phone ? "Phone connected" : link?.paired ? "Waiting for phone" : named ? "Connect your phone" : "Set up this PC"}</h2>
+            <p>{link?.issue || (phone ? reading(phone) : link?.paired ? "Open OmniBridge on your phone on the same Wi-Fi. It will reconnect automatically." : named ? "Scan a QR code to see your Android battery and charging status over encrypted local Wi-Fi." : "Choose a name you’ll recognize when you pair your Android phone.")}</p>
+            <button className="primary" disabled={!isTauri() || busy} onClick={() => open(named || link?.paired || link?.issue ? "pairing" : "name")}>
+              {link?.paired || link?.issue ? "Manage connection" : named ? "Pair phone" : "Name this PC"} <Icon name="arrow" size={18}/>
             </button>
           </div>
         </section>
@@ -164,13 +167,13 @@ function App() {
               <span className={ready ? "badge ready" : "badge"}>{error ? "Unavailable" : ready ? "Ready" : "Checking"}</span>
               <Icon name="edit" size={18}/>
             </button>
-            <button className="row" aria-label="Android pairing guide" onClick={() => open("pairing")}>
+            <button className="row" disabled={!isTauri()} onClick={() => open("pairing")}>
               <span className="tile phone"><Icon name="phone" size={24}/></span>
               <span className="details">
-                <strong>Android phone</strong>
-                <small>Pairing isn’t available in this build</small>
+                <strong>{phone?.name ?? "Android phone"}</strong>
+                <small>{phone ? reading(phone) : link?.paired ? "Waiting for a fresh reading" : "Pair with a QR code"}</small>
               </span>
-              <span className="badge">Not paired</span>
+              <span className={phone ? "badge ready" : "badge"}>{phone ? "Connected" : link?.paired ? "Offline" : "Not paired"}</span>
               <Icon name="chevron" size={18}/>
             </button>
           </div>
@@ -190,7 +193,7 @@ function App() {
             <label htmlFor="name">PC name</label>
             <input id="name" ref={nameInput} placeholder="e.g. Home laptop" value={draft} autoComplete="off"
               aria-describedby="name-help" onChange={event => { setDraft(event.target.value); setSaveError(""); }}/>
-            <small id="name-help">Use 1–32 characters. Stored only on this PC.</small>
+            <small id="name-help">Use 1–32 characters. Visible to your paired phone.</small>
             {saveError && <p role="alert" className="error">{saveError}</p>}
             <div className="buttons">
               <button type="button" className="secondary" onClick={() => dialog.current?.close()}>Cancel</button>
@@ -198,21 +201,11 @@ function App() {
             </div>
           </form>
         )}
-        {panel === "pairing" && (
-          <>
-            <p>Phone pairing is planned for a future build. You can set up this PC now.</p>
-            <ol>
-              <li>Name this PC in OmniBridge.</li>
-              <li>When pairing is available, connect both devices to the same private Wi-Fi network.</li>
-              <li>Scan the QR code with OmniBridge on Android and approve the phone on this PC.</li>
-            </ol>
-            {!named && isTauri() && <button className="primary" onClick={() => open("name")}>Name this PC <Icon name="arrow" size={16}/></button>}
-          </>
-        )}
+        {panel === "pairing" && <Pairing link={link} close={() => dialog.current?.close()}/>}
         {panel === "privacy" && (
           <>
-            <p>Your display name and appearance preferences stay on this PC.</p>
-            <p>This build has no account, cloud sync or phone connection. It doesn’t scan your network or read your phone.</p>
+            <p>After you approve a phone, OmniBridge shares display names, battery and charging status directly over encrypted local Wi-Fi.</p>
+            <p>Windows protects your pairing. Revoke it from the Android device row to stop sharing and remove access.</p>
           </>
         )}
         {panel === "settings" && (

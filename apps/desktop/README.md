@@ -1,12 +1,18 @@
 # OmniBridge for Windows
 
-A local desktop app built with Tauri 2, Rust, React, TypeScript and Vite. The first build lets you name this PC, refresh its local status and choose a light, dark or system theme. The Android companion and secure pairing are still to come.
+A local desktop app built with Tauri 2, Rust, React, TypeScript and Vite. It pairs with one Android companion and displays the latest battery and charging state. See [Pairing and recovery](../../PAIRING.md).
 
 ## Open the built app
 
 After a release build, double-click `src-tauri\target\release\omnibridge.exe`. It embeds the interface and runs without a development server. This local build is unsigned and has no installer.
 
 ## Develop on Windows
+
+The TLS provider builds with CMake. For Visual Studio Community 2026, make its bundled copy available in the current PowerShell session before building.
+
+```powershell
+$env:Path = "$env:ProgramFiles\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin;$env:Path"
+```
 
 Install [Tauri's Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows), stable Rust for MSVC and a supported Node.js LTS release. This checkout was built with Node 22.14.0 and Rust 1.100.1.
 
@@ -40,6 +46,6 @@ The desktop build type-checks TypeScript, bundles React with Vite and embeds the
 
 1. Open the app. Under **Device status**, check for **Ready** and your platform and architecture. **Refresh** should briefly show **Status refreshed**.
 2. Choose **Name this PC** and try a blank name. Save should stay unavailable. Enter a display name of 1–32 characters, save it and reopen the app. The name should persist. Use the pencil icon to change it.
-3. Choose **Settings** to change the theme. Choose **Local only** to review what is stored. The Android row opens the pairing guide without contacting a phone.
+3. Choose **Settings** to change the theme. Choose **Local only** to review what is shared. Use the Android row to create a QR invitation or manage access.
 
-The display name is stored in `%APPDATA%\app.omnibridge.desktop\display-name.txt`. The theme lives in the app’s WebView storage. Changing the display name leaves your Windows hostname unchanged. No phone, credentials or network configuration are needed.
+The display name is stored in `%APPDATA%\app.omnibridge.desktop\display-name.txt`. The theme lives in WebView storage. Windows DPAPI protects `%LOCALAPPDATA%\app.omnibridge.desktop\pairing-v1.dpapi`. One app process manages the pairing at a time.

@@ -34,7 +34,7 @@ impl DeviceStatus {
     }
 }
 
-fn validate(name: &str) -> Result<&str, &'static str> {
+pub fn validate(name: &str) -> Result<&str, &'static str> {
     if name.chars().any(char::is_control) {
         return Err("Use a single line without control characters.");
     }
