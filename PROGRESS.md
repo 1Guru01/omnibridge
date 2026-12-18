@@ -119,3 +119,16 @@ The [Windows desktop app](apps/desktop/README.md) and [Android companion](apps/a
 
 - Added the root `.gitignore` and refined both app ignore files. Excluded build output, IDE state, signing and pairing files, machine-specific overrides, logs and exported packages. Kept the Gradle wrapper, dependency lockfiles, source, assets and documentation available to Git.
 - `git check-ignore -v` and `git check-ignore --no-index -vn` confirmed representative exclusions and required files. `git ls-files --cached --ignored --exclude-standard` returned no tracked files matching ignore rules. Ignore rules apply to untracked files. No existing files needed to be untracked. No commit or push was made.
+
+### 2026-12-18 — Android APK for the Nothing phone
+
+- Rebuilt the installable debug APK from `apps/android` with Gradle 9.4.1 using `:app:assembleDebug --offline --no-daemon`. The build succeeded. Gradle reported all tasks up to date, confirming the existing APK matches current source inputs.
+- Verified the APK signature with `apksigner`, package ID `app.omnibridge.android`, minimum Android API 26, target API 37 and included `arm64-v8a` and `armeabi-v7a` phone binaries. SHA-256: `BFB564860DF388E45AF3743AF36603F0E835D45EEF86B9D3D28F3BD77F532D77`.
+- `adb devices -l` currently lists no device. No phone installation or physical-device check has occurred. Next, pair this PC with the Nothing phone using Android Studio Wireless Debugging. Then install the prepared APK with ADB and test camera QR pairing on trusted Wi-Fi.
+
+### 2026-12-18 — First physical phone pairing
+
+- The developer installed the APK on the Nothing phone and paired it with the Windows app over Wi-Fi using the OmniBridge QR flow.
+- The developer confirmed the phone connected and Windows displays the correct live battery percentage. This is the first successful physical-device status sync.
+- The connection used local Wi-Fi. Android Studio Wireless Debugging and ADB are still not connected and were not needed for OmniBridge pairing.
+- Charging-state changes, background behavior, Wi-Fi recovery and revocation on the physical phone remain to be checked. Next, verify the charging label, then exercise app backgrounding and reconnect over the same trusted Wi-Fi.
