@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop",
+  "description": "The main window can request PC status, save a local name and listen for updates.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-refresh-status",
+    "allow-save-display-name",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}
