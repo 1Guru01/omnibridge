@@ -145,6 +145,10 @@ function App() {
           }}><Icon name={notice === "refreshed" ? "check" : "refresh"} size={16}/>{busy ? "Checking…" : "Refresh"}</button>
         </div>
         {error && <p className="error banner" role="alert">{error}</p>}
+        {link?.transfer?.status === "waitingApproval" && panel !== "pairing" &&
+          <button className="incoming-file" onClick={() => open("pairing")}>
+            Incoming file from Android · Review and choose where to save it <Icon name="chevron" size={17}/>
+          </button>}
         <section className="hero">
           <img className="scene" src="/devices.svg" alt=""/>
           <div className="copy">
@@ -204,7 +208,7 @@ function App() {
         {panel === "pairing" && <Pairing link={link} close={() => dialog.current?.close()}/>}
         {panel === "privacy" && (
           <>
-            <p>After you approve a phone, OmniBridge shares display names, battery and charging status directly over encrypted local Wi-Fi.</p>
+            <p>After you approve a phone, OmniBridge shares device status over encrypted local Wi-Fi. A file is sent only when you choose it on Android and approve the request on Windows.</p>
             <p>Windows protects your pairing. Revoke it from the Android device row to stop sharing and remove access.</p>
           </>
         )}

@@ -36,6 +36,7 @@ fn save_display_name(window: WebviewWindow, name: String) -> CommandResult {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             app.manage(bridge::Bridge::load(
                 app.path().app_local_data_dir()?,
@@ -50,6 +51,7 @@ fn main() {
             bridge::start_pairing,
             bridge::connection,
             bridge::approve_phone,
+            bridge::decide_file_transfer,
             bridge::cancel_pairing,
             bridge::revoke_phone
         ])

@@ -62,6 +62,9 @@ internal fun PairingDialog(link: LinkState, paired: Boolean, close: () -> Unit) 
             }
         }
     }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) SyncService.sendFile(context, uri)
+    }
 
     fun proceed() {
         when {
@@ -122,6 +125,14 @@ internal fun PairingDialog(link: LinkState, paired: Boolean, close: () -> Unit) 
                         }
                         if (paired) {
                             Text(stringResource(R.string.sharing_details))
+                            TextButton(enabled = link.pc != null, onClick = {
+                                filePicker.launch(arrayOf("*/*"))
+                            }) {
+                                Text(stringResource(R.string.send_file))
+                            }
+                            link.fileMessage?.let { message ->
+                                Text(stringResource(message, link.fileName.orEmpty()))
+                            }
                             TextButton(onClick = {
                                 if (link.active) SyncService.stop(context) else request("resume")
                             }) {

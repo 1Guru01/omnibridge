@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 
 const charge = {
   charging: "Charging", full: "Full", discharging: "On battery",
@@ -14,7 +15,9 @@ type Connection = {
   issue: string | null;
   code: string | null;
   seconds: number;
+  transfer: FileTransfer | null;
 };
+type FileTransfer = { id: string; name: string; size: number; status: string };
 type Matrix = { size: number; pixels: string };
 
 export function reading(phone: Phone) {
@@ -53,6 +56,12 @@ function Qr({ size, pixels }: Matrix) {
   );
 }
 
+function fileSize(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export function Pairing({ link, close }: { link?: Connection; close: () => void }) {
   const [addresses, setAddresses] = useState<string[]>([]);
   const [address, setAddress] = useState("");
@@ -84,6 +93,23 @@ export function Pairing({ link, close }: { link?: Connection; close: () => void 
     }
   }
 
+  async function decideTransfer(accept: boolean) {
+    if (!link?.transfer) return;
+    setBusy(true);
+    setError("");
+    try {
+      const destination = accept
+        ? await save({ title: "Save file from Android", defaultPath: link.transfer.name })
+        : null;
+      if (accept && destination === null) return;
+      await invoke("decide_file_transfer", { transferId: link.transfer.id, destination });
+    } catch (reason) {
+      setError(typeof reason === "string" ? reason : "Could not respond to this file request.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const reset = link?.issue && !link.address;
   if (link && !link.canManage) return <p role="alert">{link.issue}</p>;
   return (
@@ -92,6 +118,22 @@ export function Pairing({ link, close }: { link?: Connection; close: () => void 
       {link?.paired || reset ? <>
         {link.paired && <p>{link.phone ? link.phone.name + " · " + reading(link.phone) :
           "Paired. Waiting for the phone to reconnect."}</p>}
+        {link.transfer && <section className="transfer-card" aria-live="polite">
+          <strong>{link.transfer.status === "waitingApproval" ? "Incoming file request" : "File transfer"}</strong>
+          <p>{link.transfer.name} · {fileSize(link.transfer.size)}</p>
+          {link.transfer.status === "waitingApproval" ? <div className="buttons">
+            <button className="secondary" disabled={busy} onClick={() => void decideTransfer(false)}>Decline</button>
+            <button className="primary" disabled={busy} onClick={() => void decideTransfer(true)}>
+              Choose location · Approve
+            </button>
+          </div> : <small>{({
+            receiving: "Receiving over encrypted Wi-Fi…",
+            complete: "Saved and verified.",
+            declined: "Request declined.",
+            expired: "Request expired.",
+            failed: "Transfer failed. Choose the file and try again.",
+          } as Record<string, string>)[link.transfer.status] ?? "Transfer is being prepared."}</small>}
+        </section>}
         <p>Revoking removes this PC’s pairing, stops status sharing and requires a new QR code.</p>
         <div className="buttons">
           <button className="secondary" onClick={close}>Close</button>

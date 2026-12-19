@@ -12,6 +12,8 @@
     "allow-approve-phone",
     "allow-cancel-pairing",
     "allow-revoke-phone",
+    "allow-decide-file-transfer",
+    "dialog:default",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

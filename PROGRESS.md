@@ -1,7 +1,7 @@
 # OmniBridge progress
 
 ## Current state
-The [Windows desktop app](apps/desktop/README.md) and [Android companion](apps/android/README.md) now support live battery and charging status, single-phone QR pairing, encrypted status sync, automatic reconnection, pause and revocation. The [pairing guide](PAIRING.md) covers setup and recovery. The Android 17 emulator and Windows app connected through host loopback. Physical camera scanning and private Wi-Fi between separate devices remain unverified.
+The [Windows desktop app](apps/desktop/README.md) and [Android companion](apps/android/README.md) support live battery and charging status, single-phone QR pairing, encrypted status sync, automatic reconnection, pause and revocation. Pairing and live battery sync were confirmed on the Android 17 emulator and on the Nothing phone over local Wi-Fi. mDNS/DNS-SD address discovery is implemented in source; the Android build passes, but the Windows Rust build and real address-change behavior still need verification. The [pairing guide](PAIRING.md) covers setup and recovery. Physical charging changes, background behavior, Wi-Fi recovery and revocation remain unchecked.
 
 ## Decisions
 - Name: OmniBridge; tagline: Beyond device boundaries.
@@ -11,9 +11,9 @@ The [Windows desktop app](apps/desktop/README.md) and [Android companion](apps/a
 - Work directly on the desktop and Android apps. Standalone training projects are retired.
 
 ## Next task
-1. Use Android Studio wireless debugging or USB to install on the Nothing phone. Verify camera scanning, actual charging changes, background behavior and Wi-Fi recovery on the same trusted subnet.
-2. Check expired invitations, invalid certificates, rejected credentials, duplicate claims and interrupted pairing. Review the trust flow before distributing builds.
-3. Plan address discovery for networks that change the PC’s IPv4 address.
+1. Restore access to crates.io, run the Windows Cargo check/build and regenerate `Cargo.lock` for `mdns-sd`; the current environment cannot resolve `index.crates.io`.
+2. Install the rebuilt Windows app and Android APK, then verify physical reconnection after the PC's selected Wi-Fi adapter receives a different private IPv4 address.
+3. Add automated coverage for one-time and expired invitations, rejected credentials, repeated claims, interrupted approvals, revocation and reconnect after server address changes.
 
 ## Session log
 ### 2026-12-16 — Day 1 environment check
@@ -132,3 +132,25 @@ The [Windows desktop app](apps/desktop/README.md) and [Android companion](apps/a
 - The developer confirmed the phone connected and Windows displays the correct live battery percentage. This is the first successful physical-device status sync.
 - The connection used local Wi-Fi. Android Studio Wireless Debugging and ADB are still not connected and were not needed for OmniBridge pairing.
 - Charging-state changes, background behavior, Wi-Fi recovery and revocation on the physical phone remain to be checked. Next, verify the charging label, then exercise app backgrounding and reconnect over the same trusted Wi-Fi.
+
+### 2026-12-18 — mDNS/DNS-SD address discovery (implementation)
+
+- Added Windows DNS-SD advertisement for `_omnibridge._tcp.local.`. It publishes the current private address(es) on the selected adapter and the SHA-256 fingerprint of the QR-established certificate. The token and credential are never advertised. Windows binds exact addresses on that adapter, watches for address changes and keeps its same-subnet peer filter. Emulator loopback remains on the direct `10.0.2.2` path.
+- New QR codes now use a stable random `.local` service name included in the certificate SAN. Android NSD discovers candidate addresses; OkHttp uses the service name in the URL so its custom DNS resolver can route to changed IPs. When no mDNS address is known, `.local` lookup fails locally. The exact QR certificate DER is checked by the trust manager, and the built-in hostname verifier checks the new service name. Existing IP-based pairings derive the same stable discovery name from the certificate fingerprint on both platforms and retain hostname validation against the original QR IP SAN.
+- Android tracks service updates through the NSD info callback when supported and uses service discovery/resolution on older releases. After a socket failure it re-browses so older versions discard stale IPs, and it waits for a candidate address before reconnecting. Older Android versions acquire a Wi-Fi multicast lock only during active discovery. TXT fingerprint narrows candidate discovery but never authorizes a peer. Discovered addresses remain in memory only.
+- Added optional adapter and service-host fields to the DPAPI identity with serde defaults for old records. Windows infers a missing adapter from the saved IP when it is still present and derives a stable service host from the existing certificate. Updated architecture and app READMEs.
+- Learning note: DNS-SD gives the client a current route to the PC; TLS still proves identity. A hostname in the WebSocket URL lets OkHttp's DNS hook route to changed IPs while hostname verification checks the certificate name. A legacy pairing needs a narrowly scoped check for its original IP SAN because that old certificate has no `.local` SAN.
+- Changed `apps/desktop/src-tauri/Cargo.toml`, `src/bridge.rs`, `src/transport.rs`, `src/vault.rs`, Android `PairingStore.kt`, `SyncService.kt`, `MdnsDiscovery.kt`, the Android manifest, architecture, app READMEs and this log. Cargo.lock generation is pending.
+- Verification: after the final routing, exact-certificate and retry changes, Android `:app:assembleDebug :app:lintDebug` passed with Gradle 9.4.1. `cargo fmt --check` and `git diff --check` passed. The APK is `apps/android/app/build/outputs/apk/debug/app-debug.apk` (17,207,840 bytes). No automated test suites or live address-change test were run.
+- Blocker: `cargo check -j 2` could not resolve `index.crates.io` even with elevated execution; `mdns-sd` is not cached locally, so Cargo could not compile the Windows changes or regenerate `Cargo.lock`. Desktop compile remains unverified.
+- Next: once Cargo registry access is available, resolve the Rust build and lockfile. Then package the Windows app and install the updated Android APK, keeping the saved pairing, and verify reconnect after the selected adapter's IPv4 address changes.
+
+### 2026-12-19 — First file-transfer slice (implementation in progress)
+
+- Added the first Android-to-Windows file-transfer path. Android uses the system document picker, hashes the chosen file on a worker thread, and offers its name, size and SHA-256 over the authenticated WebSocket. The initial limit is 50 MiB.
+- Windows shows a dashboard notice, requires per-file approval, and opens the native Save dialog. Approval creates a random single-use token bound to the active paired session, expected size, hash and selected PC path. Android uploads over HTTPS with the already paired TLS identity. Rust streams into a unique temporary file, checks its final size and SHA-256, then renames the verified file to the destination. The Windows path and token are not sent in the offer. Resume and Windows-to-Android transfer are not part of this slice.
+- Learning note: the WebSocket carries small control messages (offer/approval); HTTPS carries the file body. Android's document picker grants access only to the file the user selected. A one-use bearer token scopes the HTTPS request to the Windows-approved transfer, while SHA-256 detects a changed or incomplete body before saving.
+- Changed `apps/android/app/src/main/java/app/omnibridge/android/PairingDialog.kt`, `SyncService.kt`, Android `strings.xml`, desktop `src/Pairing.tsx`, `main.tsx`, styles, Rust `bridge.rs`, `transport.rs`, `main.rs`, Cargo/package manifests and locks, Tauri capability permissions, both app READMEs, `ARCHITECTURE.md`, `ROADMAP.md` and this log.
+- Verification: `npm.cmd run build` passed. Android `:app:assembleDebug :app:lintDebug` passed; afterward a Kotlin warning was cleaned up by removing an unnecessary safe call, and that one-line cleanup was not rebuilt. `cargo fmt --check` passed. `cargo check --offline -j 2` could not resolve uncached `mdns-sd`; the desktop Rust code and new Cargo dependencies are not compiled, and `Cargo.lock` is not updated. No automated tests or end-to-end transfer were run.
+- Blockers: Cargo registry access is still unavailable in the local cache. The user asked to defer the native build and device checks, so no online Cargo fetch or phone transfer attempt was made.
+- Next: when checks resume, restore Cargo registry access, update `Cargo.lock`, run the Windows Rust build and fix any compile issues. Then install both updated apps and test approve, decline, chosen destination, successful hash verification and a failed/incomplete transfer on a controlled Wi-Fi network.

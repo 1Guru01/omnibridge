@@ -12,16 +12,25 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import kotlinx.coroutines.flow.MutableStateFlow
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.BufferedSink
 import org.json.JSONObject
+import java.io.IOException
+import java.security.MessageDigest
 import javax.net.ssl.SSLException
 import kotlin.random.Random
 
@@ -30,6 +39,8 @@ internal data class LinkState(
     val message: Int = R.string.unpaired,
     val code: String? = null,
     val pc: String? = null,
+    val fileMessage: Int? = null,
+    val fileName: String? = null,
 )
 
 // All mutable connection state is confined to one worker. UI and notification actions
@@ -40,6 +51,8 @@ class SyncService : Service() {
         private const val CHANNEL = "phone-status"
         private const val PAUSE = "pause"
         private const val FORGET = "forget"
+        private const val SEND_FILE = "send_file"
+        private const val MAX_FILE_BYTES = 50L * 1024 * 1024
 
         internal fun start(context: Context, invitation: String? = null) {
             val intent = Intent(context, SyncService::class.java).putExtra("invitation", invitation)
@@ -50,7 +63,18 @@ class SyncService : Service() {
             context.startService(Intent(context, SyncService::class.java)
                 .setAction(if (forget) FORGET else PAUSE))
         }
+
+        internal fun sendFile(context: Context, uri: Uri) {
+            val intent = Intent(context, SyncService::class.java)
+                .setAction(SEND_FILE)
+                .setData(uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startService(intent)
+        }
     }
+
+    private data class OutgoingFile(val uri: Uri, val name: String, val size: Long, val sha256: String)
+    private class FileTooLargeException : Exception()
 
     private val thread = HandlerThread("OmniBridge status")
     private lateinit var worker: Handler
@@ -58,6 +82,12 @@ class SyncService : Service() {
     private val networks by lazy { getSystemService(ConnectivityManager::class.java) }
     private lateinit var pairing: Pairing
     private lateinit var client: OkHttpClient
+    private var discovery: MdnsDiscovery? = null
+    private var outgoingFile: OutgoingFile? = null
+    private var transferId: String? = null
+    private var fileCall: Call? = null
+    private var filePreparation: Thread? = null
+    private var preparingUri: Uri? = null
     private var socket: WebSocket? = null
     private var inviting = false
     private var ready = false
@@ -91,6 +121,7 @@ class SyncService : Service() {
 
     private val network = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
+            if (active) discovery?.restart()
             if (active && !inviting && socket == null) {
                 worker.removeCallbacks(retry)
                 connect()
@@ -117,6 +148,11 @@ class SyncService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        if (action == SEND_FILE) {
+            val uri = intent.data
+            if (uri != null) worker.post { prepareFile(uri) }
+            return START_NOT_STICKY
+        }
         if (action == PAUSE || action == FORGET) {
             worker.post {
                 finish(if (store.paired) R.string.paused else R.string.unpaired, action == FORGET)
@@ -136,6 +172,15 @@ class SyncService : Service() {
                     Pairing.parse(qr, true)
                 } else store.load()
                 client = pairing.client()
+                if (pairing.needsDiscovery) {
+                    discovery = MdnsDiscovery(this, pairing, worker) {
+                        if (active && socket == null && pairing.hasDiscoveredAddresses) {
+                            worker.removeCallbacks(retry)
+                            retries = 0
+                            connect()
+                        }
+                    }.also { it.start() }
+                }
                 store.paused = false
                 retries = 0
                 connect()
@@ -163,6 +208,11 @@ class SyncService : Service() {
 
     private fun connect() {
         if (!active || socket != null) return
+        if (pairing.needsDiscovery && !pairing.hasDiscoveredAddresses) {
+            worker.removeCallbacks(retry)
+            worker.postDelayed(retry, 5_000)
+            return
+        }
         val current = networks.activeNetwork
         val capabilities = networks.getNetworkCapabilities(current)
         if (current == null || capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
@@ -170,7 +220,7 @@ class SyncService : Service() {
             return
         }
         try {
-            val request = Request.Builder().url("wss://${pairing.host}:8765/v1/status").build()
+            val request = Request.Builder().url("wss://${pairing.serviceHost}:8765/v1/status").build()
             socket = client.newBuilder().socketFactory(current.socketFactory).build()
                 .newWebSocket(request, listener)
             worker.postDelayed(deadline, 18_000)
@@ -252,7 +302,20 @@ class SyncService : Service() {
                 val name = requireNotNull(displayName(message.getString("name")))
                 retries = 0
                 lastAck = SystemClock.elapsedRealtime()
-                state.value = LinkState(true, R.string.connected, pc = name)
+                state.value = state.value.copy(active = true, message = R.string.connected, pc = name)
+            }
+            "file_offer_received" -> {
+                check(ready && outgoingFile != null && transferId == null)
+                transferId = message.getString("id")
+                state.value = state.value.copy(fileMessage = R.string.file_waiting_pc)
+            }
+            "file_authorized" -> {
+                check(ready && outgoingFile != null && message.getString("id") == transferId)
+                uploadFile(message.getString("token"))
+            }
+            "file_declined", "file_rejected" -> {
+                clearOutgoingFile()
+                state.value = state.value.copy(fileMessage = R.string.file_declined)
             }
             "denied" -> finish(R.string.denied)
             else -> finish(R.string.invalid_response)
@@ -261,6 +324,170 @@ class SyncService : Service() {
 
     private fun authenticate() {
         send(JSONObject().put("type", "auth").put("credential", pairing.secret))
+    }
+
+    private fun prepareFile(uri: Uri) {
+        if (!active || !ready || socket == null || outgoingFile != null || fileCall != null || filePreparation != null) {
+            state.value = state.value.copy(fileMessage = R.string.file_busy)
+            return
+        }
+        runCatching {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        state.value = state.value.copy(fileMessage = R.string.file_preparing, fileName = null)
+        preparingUri = uri
+        val preparation = Thread({
+            val task = Thread.currentThread()
+            val result = runCatching { inspectFile(uri) }
+            worker.post {
+                if (filePreparation !== task) return@post
+                filePreparation = null
+                preparingUri = null
+                if (!active || !ready) {
+                    releaseUri(uri)
+                    return@post
+                }
+                val file = result.getOrElse { error ->
+                    releaseUri(uri)
+                    state.value = state.value.copy(
+                        fileMessage = if (error is FileTooLargeException) R.string.file_too_large else R.string.file_failed,
+                    )
+                    return@post
+                }
+                outgoingFile = file
+                state.value = state.value.copy(fileMessage = R.string.file_waiting_pc, fileName = file.name)
+                send(JSONObject().put("type", "file_offer")
+                    .put("name", file.name).put("size", file.size).put("sha256", file.sha256))
+            }
+        }, "OmniBridge file hash")
+        filePreparation = preparation
+        preparation.start()
+    }
+
+    private fun inspectFile(uri: Uri): OutgoingFile {
+        var rawName = uri.lastPathSegment ?: "phone-file"
+        var reportedSize: Long? = null
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+            ?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameColumn = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (nameColumn >= 0 && !cursor.isNull(nameColumn)) rawName = cursor.getString(nameColumn)
+                    val sizeColumn = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (sizeColumn >= 0 && !cursor.isNull(sizeColumn)) reportedSize = cursor.getLong(sizeColumn)
+                }
+            }
+        var name = rawName.filterNot { it.isISOControl() || it in charArrayOf('/', '\\', ':') }.trim()
+        if (name.isEmpty() || name == "." || name == "..") name = "phone-file"
+        while (name.toByteArray().size > 240) name = name.dropLast(1)
+
+        val digest = MessageDigest.getInstance("SHA-256")
+        var size = 0L
+        val input = contentResolver.openInputStream(uri) ?: throw IOException("Could not read the selected file")
+        input.use { stream ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                if (count == 0) continue
+                size += count
+                if (size > MAX_FILE_BYTES) throw FileTooLargeException()
+                digest.update(buffer, 0, count)
+            }
+        }
+        if (reportedSize != null && reportedSize != size) throw IOException("The selected file changed while reading")
+        val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return OutgoingFile(uri, name, size, hash)
+    }
+
+    private fun uploadFile(token: String) {
+        val file = outgoingFile ?: return
+        val currentNetwork = networks.activeNetwork
+        if (currentNetwork == null) {
+            finishOutgoingFile(R.string.file_failed)
+            return
+        }
+        val body = object : RequestBody() {
+            override fun contentType() = "application/octet-stream".toMediaType()
+            override fun contentLength() = file.size
+            override fun isOneShot() = true
+
+            override fun writeTo(sink: BufferedSink) {
+                val stream = contentResolver.openInputStream(file.uri)
+                    ?: throw IOException("Could not reopen the selected file")
+                stream.use {
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val count = it.read(buffer)
+                        if (count < 0) break
+                        if (count > 0) sink.write(buffer, 0, count)
+                    }
+                }
+            }
+        }
+        val request = Request.Builder()
+            .url("https://${pairing.serviceHost}:8765/v1/file")
+            .header("Authorization", "Bearer $token")
+            .post(body)
+            .build()
+        val networkClient = client.newBuilder()
+            .socketFactory(currentNetwork.socketFactory)
+            .writeTimeout(10, java.util.concurrent.TimeUnit.MINUTES)
+            .readTimeout(10, java.util.concurrent.TimeUnit.MINUTES)
+            .callTimeout(11, java.util.concurrent.TimeUnit.MINUTES)
+            .build()
+        val call = networkClient.newCall(request)
+        fileCall = call
+        state.value = state.value.copy(fileMessage = R.string.file_sending, fileName = file.name)
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                worker.post {
+                    if (fileCall !== call) return@post
+                    fileCall = null
+                    clearOutgoingFile()
+                    state.value = state.value.copy(fileMessage = R.string.file_failed, fileName = file.name)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                val success = response.use { it.isSuccessful }
+                worker.post {
+                    if (fileCall !== call) return@post
+                    fileCall = null
+                    clearOutgoingFile()
+                    state.value = state.value.copy(
+                        fileMessage = if (success) R.string.file_sent else R.string.file_failed,
+                        fileName = file.name,
+                    )
+                }
+            }
+        })
+    }
+
+    private fun finishOutgoingFile(message: Int) {
+        val name = outgoingFile?.name
+        clearOutgoingFile()
+        state.value = state.value.copy(fileMessage = message, fileName = name)
+    }
+
+    private fun clearOutgoingFile() {
+        filePreparation?.interrupt()
+        filePreparation = null
+        preparingUri?.let(::releaseUri)
+        preparingUri = null
+        fileCall?.cancel()
+        fileCall = null
+        outgoingFile?.let { file -> releaseUri(file.uri) }
+        outgoingFile = null
+        transferId = null
+    }
+
+    private fun releaseUri(uri: Uri) {
+        runCatching {
+            contentResolver.releasePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        }
     }
 
     private fun publish() {
@@ -281,6 +508,7 @@ class SyncService : Service() {
         worker.removeCallbacks(deadline)
         worker.removeCallbacks(retry)
         ready = false
+        clearOutgoingFile()
         socket?.cancel()
         socket = null
     }
@@ -293,6 +521,9 @@ class SyncService : Service() {
             return
         }
         state.value = LinkState(true, reason)
+        // Older Android releases do not report every mDNS host-address update. Re-browse
+        // after a failed socket so stale IP candidates are discarded and resolved again.
+        if (reason != R.string.need_wifi) discovery?.restart()
         val delay = (1000L shl retries).coerceAtMost(30_000)
         retries = (retries + 1).coerceAtMost(5)
         worker.postDelayed(retry, delay + Random.nextLong(500))
@@ -314,6 +545,8 @@ class SyncService : Service() {
     }
 
     override fun onDestroy() {
+        discovery?.stop()
+        discovery = null
         unregisterReceiver(receiver)
         networks.unregisterNetworkCallback(network)
         worker.post {

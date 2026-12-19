@@ -16,6 +16,9 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{oneshot, watch};
 
 const TTL: Duration = Duration::from_secs(120);
+pub const FILE_APPROVAL_TTL: Duration = Duration::from_secs(120);
+const FILE_UPLOAD_TTL: Duration = Duration::from_secs(600);
+pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const EXPIRED: &str = "Invitation closed. Generate a new code.";
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -39,6 +42,9 @@ struct Server {
     expires: Instant,
     invitation: Option<[u8; 32]>,
     pending: Option<Pending>,
+    transfer: Option<FileTransfer>,
+    pending_transfer: Option<PendingFileTransfer>,
+    upload_grant: Option<StoredUploadGrant>,
     // Dropping the final sender closes both the listener and all upgraded sockets.
     _stop: watch::Sender<()>,
 }
@@ -58,6 +64,37 @@ pub struct Snapshot {
     code: Option<String>,
     issue: Option<&'static str>,
     phone: Option<Reading>,
+    transfer: Option<FileTransfer>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileTransfer {
+    id: String,
+    name: String,
+    size: u64,
+    status: &'static str,
+}
+
+struct PendingFileTransfer {
+    view: FileTransfer,
+    sha256: [u8; 32],
+    session: u64,
+    decision: oneshot::Sender<Option<String>>,
+}
+
+pub struct UploadGrant {
+    pub id: String,
+    pub session: u64,
+    pub size: u64,
+    pub sha256: [u8; 32],
+    pub destination: PathBuf,
+}
+
+struct StoredUploadGrant {
+    token_hash: [u8; 32],
+    expires: Instant,
+    grant: UploadGrant,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -92,6 +129,41 @@ fn random() -> Result<[u8; 32]> {
 
 fn hash(value: &str) -> [u8; 32] {
     Sha256::digest(value.as_bytes()).into()
+}
+
+fn parse_sha256(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut digest = [0; 32];
+    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
+        let byte = |value: u8| match value {
+            b'0'..=b'9' => value - b'0',
+            b'a'..=b'f' => value - b'a' + 10,
+            b'A'..=b'F' => value - b'A' + 10,
+            _ => unreachable!("validated hexadecimal input"),
+        };
+        digest[index] = byte(pair[0]) << 4 | byte(pair[1]);
+    }
+    Some(digest)
+}
+
+fn transfer_id() -> Result<String> {
+    let bytes = random()?;
+    Ok(bytes[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+fn valid_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '/' | '\\' | ':'))
 }
 
 impl Bridge {
@@ -145,11 +217,30 @@ impl Bridge {
     fn start(
         &self,
         state: &mut Inner,
-        identity: Identity,
+        mut identity: Identity,
         invitation: Option<[u8; 32]>,
     ) -> Result<()> {
+        // Pairing records written before DNS-SD did not store an adapter name. If the
+        // original address is still visible, persist the matching name as a safe migration.
+        let missing_interface = identity.interface.is_none();
+        let missing_service_host =
+            identity.service_host.is_none() && !identity.address.is_loopback();
+        if missing_interface && let Some(name) = transport::interface_name(identity.address) {
+            identity.interface = Some(name);
+        }
+        if missing_service_host {
+            identity.service_host = Some(transport::service_host_from_certificate(&identity.cert));
+        }
         let tls = transport::tls(&identity)?;
+        if (missing_interface && identity.interface.is_some() || missing_service_host)
+            && identity.verifier.is_some()
+        {
+            let _ = vault::save(&state.file, &identity);
+        }
         let address = identity.address;
+        let certificate = identity.cert.clone();
+        let interface = identity.interface.clone();
+        let service_host = identity.service_host.clone();
         let (stop, stopped) = watch::channel(());
         state.generation += 1;
         let generation = state.generation;
@@ -159,6 +250,9 @@ impl Bridge {
             invitation,
             expires,
             pending: None,
+            transfer: None,
+            pending_transfer: None,
+            upload_grant: None,
             _stop: stop,
         });
         state.issue = None;
@@ -166,6 +260,9 @@ impl Bridge {
             self.clone(),
             generation,
             address,
+            interface,
+            service_host,
+            certificate,
             tls,
             stopped,
         ));
@@ -250,10 +347,178 @@ impl Bridge {
         )
     }
 
+    pub fn offer_transfer(
+        &self,
+        generation: u64,
+        session: u64,
+        name: String,
+        size: u64,
+        sha256: &str,
+    ) -> Option<(String, oneshot::Receiver<Option<String>>)> {
+        if !valid_file_name(&name) || size > MAX_FILE_BYTES {
+            return None;
+        }
+        let sha256 = parse_sha256(sha256)?;
+        let id = transfer_id().ok()?;
+        let mut state = self.lock();
+        if state.generation != generation || state.session != session {
+            return None;
+        }
+        let server = state.server.as_mut()?;
+        if server.pending_transfer.is_some() || server.upload_grant.is_some() {
+            return None;
+        }
+        let view = FileTransfer {
+            id: id.clone(),
+            name,
+            size,
+            status: "waitingApproval",
+        };
+        let (decision, receiver) = oneshot::channel();
+        server.transfer = Some(view.clone());
+        server.pending_transfer = Some(PendingFileTransfer {
+            view,
+            sha256,
+            session,
+            decision,
+        });
+        Some((id, receiver))
+    }
+
+    pub fn decide_transfer(&self, id: &str, destination: Option<PathBuf>) -> Result<()> {
+        let mut state = self.lock();
+        if state.owner.is_none() {
+            return Err("Pairing is managed in another window.");
+        }
+        let current_session = state.session;
+        let server = state
+            .server
+            .as_mut()
+            .ok_or("No file transfer is waiting for approval.")?;
+        let pending = server
+            .pending_transfer
+            .as_ref()
+            .filter(|pending| pending.view.id == id && pending.session == current_session)
+            .ok_or("This file request expired. Ask the phone to send it again.")?;
+        if let Some(path) = &destination {
+            if !path.is_absolute()
+                || path.file_name().is_none()
+                || !path.parent().is_some_and(|parent| parent.is_dir())
+            {
+                return Err("Choose a save location on this PC.");
+            }
+            let token = STANDARD.encode(random()?);
+            server.upload_grant = Some(StoredUploadGrant {
+                token_hash: hash(&token),
+                expires: Instant::now() + FILE_UPLOAD_TTL,
+                grant: UploadGrant {
+                    id: pending.view.id.clone(),
+                    session: pending.session,
+                    size: pending.view.size,
+                    sha256: pending.sha256,
+                    destination: path.clone(),
+                },
+            });
+            server.transfer = Some(FileTransfer {
+                status: "receiving",
+                ..pending.view.clone()
+            });
+            let pending = server
+                .pending_transfer
+                .take()
+                .ok_or("File request expired.")?;
+            if pending.decision.send(Some(token)).is_err() {
+                server.upload_grant = None;
+                if let Some(transfer) = server.transfer.as_mut() {
+                    transfer.status = "failed";
+                }
+                return Err("The phone disconnected before the transfer started.");
+            }
+        } else {
+            let pending = server
+                .pending_transfer
+                .take()
+                .ok_or("File request expired.")?;
+            server.transfer = Some(FileTransfer {
+                status: "declined",
+                ..pending.view.clone()
+            });
+            let _ = pending.decision.send(None);
+        }
+        Ok(())
+    }
+
+    pub fn claim_upload(&self, generation: u64, token: &str) -> Option<UploadGrant> {
+        let mut state = self.lock();
+        if state.generation != generation {
+            return None;
+        }
+        let current_session = state.session;
+        let server = state.server.as_mut()?;
+        let stored = server.upload_grant.as_ref()?;
+        if Instant::now() >= stored.expires
+            || current_session != stored.grant.session
+            || !bool::from(stored.token_hash.ct_eq(&hash(token)))
+        {
+            return None;
+        }
+        server.upload_grant.take().map(|stored| stored.grant)
+    }
+
+    pub fn finish_transfer(&self, generation: u64, id: &str, success: bool) {
+        let mut state = self.lock();
+        if state.generation != generation {
+            return;
+        }
+        let Some(server) = state.server.as_mut() else {
+            return;
+        };
+        if let Some(transfer) = server
+            .transfer
+            .as_mut()
+            .filter(|transfer| transfer.id == id)
+        {
+            transfer.status = if success { "complete" } else { "failed" };
+        }
+    }
+
+    pub fn expire_transfer(&self, generation: u64, id: &str) {
+        let mut state = self.lock();
+        if state.generation != generation {
+            return;
+        }
+        let Some(server) = state.server.as_mut() else {
+            return;
+        };
+        if server
+            .pending_transfer
+            .as_ref()
+            .is_some_and(|pending| pending.view.id == id)
+        {
+            if let Some(pending) = server.pending_transfer.take() {
+                let _ = pending.decision.send(None);
+                server.transfer = Some(FileTransfer {
+                    status: "expired",
+                    ..pending.view
+                });
+            }
+        }
+    }
+
     pub fn disconnected(&self, session: u64) {
         let mut state = self.lock();
         if state.session == session {
             state.phone = None;
+            if let Some(server) = state.server.as_mut() {
+                if let Some(pending) = server.pending_transfer.take() {
+                    let _ = pending.decision.send(None);
+                }
+                if server.upload_grant.take().is_some()
+                    && let Some(transfer) = server.transfer.as_mut()
+                {
+                    transfer.status = "failed";
+                }
+            }
         }
     }
 }
@@ -293,15 +558,23 @@ pub fn start_pairing(bridge: tauri::State<'_, Bridge>, address: Ipv4Addr) -> Res
         return Err("Close or revoke the current connection first.");
     }
     // The stock Android emulator routes this single virtual address to host loopback.
-    let host = if address.is_loopback() {
-        "10.0.2.2".into()
+    let service_host = if address.is_loopback() {
+        None
     } else {
-        address.to_string()
+        let bytes = random()?;
+        let suffix: String = bytes[..12]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        Some(format!("omnibridge-{suffix}.local"))
     };
+    let host = service_host.clone().unwrap_or_else(|| "10.0.2.2".into());
     let generated = rcgen::generate_simple_self_signed(vec![host.clone()])
         .map_err(|_| "Could not generate a TLS identity.")?;
     let identity = Identity {
         address,
+        interface: transport::interface_name(address),
+        service_host,
         cert: generated.cert.der().to_vec(),
         key: generated.signing_key.serialize_der(),
         verifier: None,
@@ -342,6 +615,7 @@ pub fn connection(bridge: tauri::State<'_, Bridge>) -> Snapshot {
             .map(|p| p.code.clone()),
         issue: state.issue,
         phone: state.phone.clone(),
+        transfer: server.and_then(|s| s.transfer.clone()),
     }
 }
 
@@ -373,6 +647,15 @@ pub fn approve_phone(bridge: tauri::State<'_, Bridge>, code: String) -> Result<(
         return Err(EXPIRED);
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn decide_file_transfer(
+    bridge: tauri::State<'_, Bridge>,
+    transfer_id: String,
+    destination: Option<PathBuf>,
+) -> Result<()> {
+    bridge.decide_transfer(&transfer_id, destination)
 }
 
 #[tauri::command]

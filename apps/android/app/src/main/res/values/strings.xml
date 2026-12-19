@@ -46,8 +46,17 @@
     <string name="forget_warning">This deletes the phone’s saved key. Revoke the pairing on Windows before pairing again.</string>
     <string name="sync_channel">Device status</string>
     <string name="sync_notice">Local status sync enabled. Tap to manage sharing.</string>
-    <string name="sharing_details">Your PC can see this phone’s name, battery level and charging state. Sharing resumes automatically on Wi-Fi.</string>
+    <string name="sharing_details">Your PC can see this phone’s name, battery level and charging state. You can choose a file to send; Windows must approve each transfer.</string>
     <string name="sharing_live">Your PC can see the phone’s name, battery level and charging state.</string>
+    <string name="send_file">Send one file</string>
+    <string name="file_preparing">Preparing the selected file… %1$s</string>
+    <string name="file_waiting_pc">Waiting for approval on Windows: %1$s</string>
+    <string name="file_sending">Sending over encrypted Wi-Fi: %1$s</string>
+    <string name="file_sent">File sent and verified: %1$s</string>
+    <string name="file_declined">Windows declined the file request: %1$s</string>
+    <string name="file_failed">File transfer failed. Select the file and try again: %1$s</string>
+    <string name="file_too_large">Choose a file no larger than 50 MiB: %1$s</string>
+    <string name="file_busy">Connect to Windows and finish the current transfer first: %1$s</string>
     <string name="compare">Check these digits on your PC. Approve there only if they match.</string>
     <string name="connecting">Connecting</string>
     <string name="connected">Connected</string>
@@ -64,5 +73,5 @@
     <string name="denied">Access denied. Check the pairing on your PC and use a new code.</string>
     <string name="pair_failed">Pairing interrupted or expired. Check Wi-Fi and show a new code on your PC.</string>
     <string name="privacy">Local only</string>
-    <string name="privacy_content">Device names, battery and charging state travel directly to your approved PC over encrypted Wi-Fi. Android Keystore protects the saved connection. Pause sharing or forget the PC in Manage connection.</string>
+    <string name="privacy_content">Device names, battery and charging state travel directly to your approved PC over encrypted Wi-Fi. A file is sent only after you select it and Windows approves the request. Android Keystore protects the saved connection. Pause sharing or forget the PC in Manage connection.</string>
 </resources>

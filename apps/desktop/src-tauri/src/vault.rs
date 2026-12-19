@@ -11,6 +11,10 @@ use windows_sys::Win32::{
 #[derive(Serialize, Deserialize)]
 pub struct Identity {
     pub address: Ipv4Addr,
+    #[serde(default)]
+    pub interface: Option<String>,
+    #[serde(default)]
+    pub service_host: Option<String>,
     pub cert: Vec<u8>,
     pub key: Vec<u8>,
     pub verifier: Option<[u8; 32]>,

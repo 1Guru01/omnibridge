@@ -4,16 +4,20 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import okhttp3.CertificatePinner
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Proxy
+import java.net.UnknownHostException
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Base64
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -27,17 +31,31 @@ internal class Pairing private constructor(
     val host: String,
     private val cert: String,
     val secret: String,
+    private val discovered: AtomicReference<List<InetAddress>> = AtomicReference(emptyList()),
 ) {
+    val fingerprint: String by lazy {
+        MessageDigest.getInstance("SHA-256").digest(Base64.getDecoder().decode(cert))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+    val servicePrefix get() = "OmniBridge-${fingerprint.take(24)}"
+    // New QR codes use a certificate-covered .local name. Existing QR codes contained
+    // an IP SAN, so derive a stable discovery name while retaining that IP for TLS checks.
+    val serviceHost: String get() = when {
+        host == "10.0.2.2" -> host
+        isServiceHost(host) -> host
+        else -> serviceHostFor(fingerprint)
+    }
+    val legacyHost: String? get() = host.takeIf { isPrivateIpv4(it) && it != "10.0.2.2" }
+    val needsDiscovery: Boolean get() = serviceHost.endsWith(".local")
+    val hasDiscoveredAddresses: Boolean get() = discovered.get().isNotEmpty()
+
     companion object {
         fun parse(text: String, invitation: Boolean): Pairing {
             require(text.length <= 2048)
             val value = JSONObject(text)
             require(value.getInt("v") == 1)
             val host = value.getString("host")
-            val octets = host.split('.')
-            require(octets.size == 4 && octets.all { it.toIntOrNull() in 0..255 })
-            val ip = InetAddress.getByAddress(octets.map { it.toInt().toByte() }.toByteArray())
-            require(ip is Inet4Address && ip.isSiteLocalAddress && ip.hostAddress == host)
+            require(isServiceHost(host) || isPrivateIpv4(host))
             val field = if (invitation) "token" else "credential"
             return Pairing(host, value.getString("cert"), checked(value.getString(field)))
         }
@@ -46,9 +64,44 @@ internal class Pairing private constructor(
             require(Base64.getDecoder().decode(value).size == 32)
             return value
         }
+
+        private fun isServiceHost(value: String) =
+            Regex("omnibridge-[0-9a-f]{24}\\.local").matches(value)
+
+        private fun serviceHostFor(fingerprint: String) = "omnibridge-${fingerprint.take(24)}.local"
+
+        private fun isPrivateIpv4(value: String): Boolean {
+            val octets = value.split('.')
+            if (octets.size != 4 || octets.any { it.toIntOrNull() !in 0..255 }) return false
+            val ip = InetAddress.getByAddress(octets.map { it.toInt().toByte() }.toByteArray())
+            return ip is Inet4Address && ip.isSiteLocalAddress && ip.hostAddress == value
+        }
+
+        private fun hasIpSubjectAlternativeName(certificate: X509Certificate, host: String): Boolean {
+            val expected = host.split('.').map { it.toInt().toByte() }.toByteArray()
+            return runCatching { certificate.subjectAlternativeNames.orEmpty() }
+                .getOrDefault(emptyList())
+                .any { san ->
+                    if (san.size < 2 || san[0] != 7) return@any false
+                    when (val value = san[1]) {
+                        is String -> value == host
+                        is ByteArray -> value.contentEquals(expected)
+                        is InetAddress -> value.address.contentEquals(expected)
+                        else -> false
+                    }
+                }
+        }
     }
 
-    fun approved(credential: String) = Pairing(host, cert, checked(credential))
+    fun approved(credential: String) = Pairing(host, cert, checked(credential), discovered)
+
+    fun updateDiscovered(addresses: List<InetAddress>): Boolean {
+        val privateIpv4 = addresses.filterIsInstance<Inet4Address>()
+            .filter { it.isSiteLocalAddress }
+            .distinctBy { it.hostAddress }
+            .sortedBy { it.hostAddress }
+        return discovered.getAndSet(privateIpv4) != privateIpv4
+    }
 
     fun encode(): ByteArray = JSONObject().put("v", 1).put("host", host)
         .put("cert", cert).put("credential", secret).toString().toByteArray()
@@ -67,11 +120,49 @@ internal class Pairing private constructor(
         }
         val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
         factory.init(roots)
-        val manager = factory.trustManagers.filterIsInstance<X509TrustManager>().single()
+        val systemManager = factory.trustManagers.filterIsInstance<X509TrustManager>().single()
+        // A public-key pin alone would also accept a different certificate made with
+        // the same key. Require the exact certificate scanned from the QR.
+        val manager = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) =
+                systemManager.checkClientTrusted(chain, authType)
+
+            override fun checkServerTrusted(chain: Array<out X509Certificate>, authType: String) {
+                systemManager.checkServerTrusted(chain, authType)
+                check(chain.isNotEmpty() && chain[0].encoded.contentEquals(anchor.encoded)) {
+                    "The server certificate differs from the paired certificate"
+                }
+            }
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> = systemManager.acceptedIssuers
+        }
         val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(manager), null) }
         return OkHttpClient.Builder()
             .sslSocketFactory(tls.socketFactory, manager)
-            .certificatePinner(CertificatePinner.Builder().add(host, CertificatePinner.pin(anchor)).build())
+            // Use a DNS name so OkHttp consults our current mDNS addresses after the
+            // PC changes IP. Never send .local names to system DNS when unknown.
+            .dns { hostname ->
+                if (hostname == serviceHost && needsDiscovery) {
+                    discovered.get().ifEmpty {
+                        throw UnknownHostException("OmniBridge has not been discovered on this Wi-Fi network")
+                    }
+                } else Dns.SYSTEM.lookup(hostname)
+            }
+            // New pairings use the built-in verifier against the .local SAN. For old
+            // IP-based pairings, verify the original QR IP SAN while connecting through
+            // the derived mDNS name. Trust and public-key pinning still require the QR cert.
+            .apply {
+                val originalIp = legacyHost
+                if (originalIp != null) {
+                    hostnameVerifier { hostname, session ->
+                        val peer = runCatching { session.peerCertificates.firstOrNull() as? X509Certificate }
+                            .getOrNull()
+                        hostname == serviceHost && peer?.encoded?.contentEquals(anchor.encoded) == true &&
+                            hasIpSubjectAlternativeName(anchor, originalIp)
+                    }
+                }
+            }
+            .certificatePinner(CertificatePinner.Builder().add(serviceHost, CertificatePinner.pin(anchor)).build())
             .proxy(Proxy.NO_PROXY)
             .followRedirects(false)
             .followSslRedirects(false)

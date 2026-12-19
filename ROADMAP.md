@@ -18,6 +18,10 @@ The original time estimates assume roughly 2–3 hours per day when available. T
 | 8 — Differentiation (weeks 16–18) | Cross-device trigger/condition/action automation, local indexed search, folder sync, optional clipboard history, developer toolkit | A small reliable automation engine, permission-scoped search and useful developer workflow; no uncontrolled script execution |
 | 9 — Beta hardening (weeks 19–20+) | Threat model, test matrix, profiling, accessibility, docs, packaging, GitHub Actions, release builds | Public beta candidate with verified tests, measured benchmarks, signed packages where needed, reproducible setup and documented limitations |
 
+## Current v0.2 slice
+
+Start with one user-selected Android file sent to Windows. Each offer requires Windows approval and a Save dialog. Transfer over authenticated HTTPS, cap the first slice at 50 MiB, and verify SHA-256 before saving. Resume, Windows-to-Android transfers, notifications and clipboard are later slices. Current Android and web UI builds pass; the Windows Rust build and phone transfer check are pending.
+
 ## Longer-term backlog (6–12+ months, uncertain)
 Bidirectional screen streaming and control; phone as webcam/microphone/speaker; extended monitor via virtual display driver; virtual gamepad and graphics tablet; multi-device; remote Internet sessions via secure signaling/ICE/STUN/TURN if needed; plugin SDK; Linux/macOS support. Investigate native permissions, drivers, signing, performance and costs before committing to each. SMS/calls and protected or manufacturer-specific Android integration are not guaranteed. Do not attempt all of these in the MVP.
 

@@ -124,6 +124,10 @@ select { margin-bottom: 24px; }
 .buttons .secondary { padding: 10px 18px; }
 .error { color: light-dark(#ac233d, #ff9eb2); margin-top: 12px; }
 .banner { margin: 0 0 14px; }
+.incoming-file { width: 100%; justify-content: space-between; margin-bottom: 14px; padding: 13px 17px; border: 1px solid var(--stroke); background: var(--surface); color: var(--accent); text-align: left; }
+.transfer-card { margin: 18px 0; padding: 16px; border: 1px solid var(--stroke); border-radius: 14px; background: var(--bg); }
+.transfer-card > strong { display: block; margin-bottom: 4px; }
+.transfer-card .buttons { margin-top: 14px; }
 @media (max-width: 850px), (max-height: 670px) {
   .wrap { width: min(100% - 64px, 980px); }
   .heading { margin: 20px 0 16px; }

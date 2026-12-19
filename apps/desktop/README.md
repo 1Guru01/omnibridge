@@ -1,6 +1,6 @@
 # OmniBridge for Windows
 
-A local desktop app built with Tauri 2, Rust, React, TypeScript and Vite. It pairs with one Android companion and displays the latest battery and charging state. See [Pairing and recovery](../../PAIRING.md).
+A local desktop app built with Tauri 2, Rust, React, TypeScript and Vite. It pairs with one Android companion and displays the latest battery and charging state. On private Wi-Fi it advertises the QR-paired certificate fingerprint over mDNS and follows address changes on the selected adapter. A one-file inbound transfer flow with explicit Windows approval is in development. See [Pairing and recovery](../../PAIRING.md).
 
 ## Open the built app
 

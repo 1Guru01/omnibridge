@@ -1,6 +1,6 @@
 # OmniBridge for Android
 
-This Kotlin and Jetpack Compose companion shows live battery and charging state. The Windows PC row starts [pairing and status sharing](../../PAIRING.md). The app uses CameraX and ZXing for QR scanning, OkHttp for encrypted Wi-Fi and Android Keystore to protect the saved pairing.
+This Kotlin and Jetpack Compose companion shows live battery and charging state. The Windows PC row starts [pairing and status sharing](../../PAIRING.md). The app uses CameraX and ZXing for QR scanning, Android NSD to discover the already paired PC on Wi-Fi, OkHttp for encrypted status sync and Android Keystore to protect the saved pairing. A one-file send flow through Android’s document picker is in development; each transfer requires Windows approval. Discovery supplies candidate addresses only; the certificate from the QR remains the trust anchor.
 
 ## Open in Android Studio
 
