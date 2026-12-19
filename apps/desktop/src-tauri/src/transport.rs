@@ -276,7 +276,7 @@ async fn advertise_and_listen(
         }
     }
 
-    for (_, task) in listeners {
+    for (_, (_, task)) in listeners {
         task.abort();
     }
     if let (Some(daemon), Some(fullname)) = (&daemon, &fullname) {
@@ -554,7 +554,7 @@ async fn wait_for_transfer_decision(
             result = &mut decision => return Some(result.ok()?),
             _ = &mut deadline => return Some(None),
             incoming = ws.recv() => {
-                match incoming.ok()?? {
+                match incoming?.ok()? {
                     Message::Text(body) => {
                         let Input::Status { data } = serde_json::from_str(&body).ok()? else {
                             return None;

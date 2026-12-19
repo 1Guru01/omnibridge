@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "desktop",
-  "description": "The main window controls one local status pairing and the PC display name.",
+  "description": "The main window controls one local status pairing, file transfer approvals, and the PC display name.",
   "windows": ["main"],
   "permissions": [
     "allow-refresh-status",

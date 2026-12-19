@@ -6,6 +6,7 @@ fn main() {
         "start_pairing",
         "connection",
         "approve_phone",
+        "decide_file_transfer",
         "cancel_pairing",
         "revoke_phone",
     ]);

@@ -20,7 +20,7 @@ The original time estimates assume roughly 2–3 hours per day when available. T
 
 ## Current v0.2 slice
 
-Start with one user-selected Android file sent to Windows. Each offer requires Windows approval and a Save dialog. Transfer over authenticated HTTPS, cap the first slice at 50 MiB, and verify SHA-256 before saving. Resume, Windows-to-Android transfers, notifications and clipboard are later slices. Current Android and web UI builds pass; the Windows Rust build and phone transfer check are pending.
+Start with one user-selected Android file sent to Windows. Each offer requires Windows approval and a Save dialog. Transfer over authenticated HTTPS, cap the first slice at 50 MiB, and verify SHA-256 before saving. Resume, Windows-to-Android transfers, notifications and clipboard are later slices. The Android build and lint, desktop web build, Windows Rust check and desktop executable build pass. End-to-end pairing and file transfer are pending because the desktop approval flow still needs interactive use.
 
 ## Longer-term backlog (6–12+ months, uncertain)
 Bidirectional screen streaming and control; phone as webcam/microphone/speaker; extended monitor via virtual display driver; virtual gamepad and graphics tablet; multi-device; remote Internet sessions via secure signaling/ICE/STUN/TURN if needed; plugin SDK; Linux/macOS support. Investigate native permissions, drivers, signing, performance and costs before committing to each. SMS/calls and protected or manufacturer-specific Android integration are not guaranteed. Do not attempt all of these in the MVP.
